@@ -75,17 +75,19 @@ sub assert-sort-case($name, &sort, Bool $in-place, $description, @inputs, @outpu
         my Int @original = @standard-input;
         my $result = sort(@input);
         my $label = "$name should handle $description (input $index)";
-        is-deeply($result.list, @standard-output.list,
+        # `.list` sobre un Array devuelve el propio Array (Array hereda de
+        # List); se usa `.List` para comparar secuencias como List.
+        is-deeply($result.List, @standard-output.List,
             "$label: sorted output");
         is($result.elems, @original.elems, "$label: preserved length");
         is-deeply($result.Bag, @original.Bag, "$label: preserved frequencies");
         if $in-place {
             ok($result === @input, "$label: same container identity");
-            is-deeply(@input.list, @standard-output.list,
+            is-deeply(@input.List, @standard-output.List,
                 "$label: input contains the output");
         } else {
             ok($result !=== @input, "$label: different container");
-            is-deeply(@input.list, @original.list, "$label: input unchanged");
+            is-deeply(@input.List, @original.List, "$label: input unchanged");
         }
     }
 }
@@ -101,7 +103,7 @@ sub heap-ok(@a, Int $n --> Bool) {
 
 sub suffix-ok(@a, Int $n --> Bool) {
     my @suffix = @a[$n .. *];
-    return False unless @suffix.sort eqv @suffix;
+    return False unless @suffix.sort.List eqv @suffix.List;
     return True if $n == 0 || @suffix.elems == 0;
     @a[^$n].max <= @suffix[0]
 }
@@ -124,7 +126,7 @@ sub assert-heap-case(@standard-input) {
     }
     ok($always-valid,
         "$label should keep heap, ordered suffix and prefix <= suffix after every extraction");
-    is-deeply(@heap.list, @original.sort.list, "$label should end fully sorted");
+    is-deeply(@heap.List, @original.sort.List, "$label should end fully sorted");
 }
 
 # Reads only the public node accessors; returns the black height or -1 on failure.
@@ -187,8 +189,10 @@ for @algorithms -> ($name, &sort, $in-place) {
         }
         subtest "$name with an absent input", {
             plan 4;
-            my $absent = sort(Nil);
-            ok(!$absent.defined && $absent ~~ Nil, "$name should return absent for absent input");
+            # Asignar Nil a una variable la deja en su valor por defecto (Any),
+            # así que la ausencia se comprueba sobre el resultado de la llamada.
+            ok(!sort(Nil).defined && sort(Nil) ~~ Nil,
+                "$name should return absent for absent input");
             for [], [0], [-1] -> @present {
                 my Int @input = @present;
                 ok(sort(@input).defined, "$name should return a present result for " ~ @present.raku);
@@ -199,7 +203,7 @@ for @algorithms -> ($name, &sort, $in-place) {
             my Int @first = 3, 1, 2;
             my Int @second = 3, 1, 2;
             sort(@first);
-            is-deeply(@second.list, (3, 1, 2),
+            is-deeply(@second.List, (3, 1, 2),
                 "$name should not touch an unrelated equal input");
             my Int @empty;
             my $result = sort(@empty);
@@ -234,7 +238,7 @@ subtest 'red-black tree invariants after every insertion', {
                     "tree should keep its invariants after inserting $value"
                     ~ (@problems ?? ": " ~ @problems.join(', ') !! ''));
             }
-            is-deeply(rb-to-sequence($tree).list, @values.sort.list,
+            is-deeply(rb-to-sequence($tree).List, @values.sort.List,
                 "tree should emit the sorted values in order");
         };
     }
@@ -242,7 +246,7 @@ subtest 'red-black tree invariants after every insertion', {
         plan 2;
         my $tree = fresh-tree();
         ok(!rb-root($tree).defined, "an empty tree should have an absent root");
-        is-deeply(rb-to-sequence($tree).list, (), "an empty tree should emit an empty sequence");
+        is-deeply(rb-to-sequence($tree).List, (), "an empty tree should emit an empty sequence");
     };
 };
 
