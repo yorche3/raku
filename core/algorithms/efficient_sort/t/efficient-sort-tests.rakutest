@@ -1,0 +1,264 @@
+
+use Test;
+
+use lib 'lib';
+use EfficientSort :DEFAULT, :TEST;
+
+# Absent input is representable as Nil (the contract uses Mu parameters), and it
+# is checked separately from [], [0] and [-1].
+
+my @sort-cases = (
+    [
+        'an unordered sequence',
+        [[12, 11, 13, 5, 6, 7],],
+        [[5, 6, 7, 11, 12, 13],],
+    ],
+    [
+        'a sequence with duplicates',
+        [[4, 10, 3, 5, 1, 4],],
+        [[1, 3, 4, 4, 5, 10],],
+    ],
+    [
+        'all equal elements',
+        [[5, 5, 5],],
+        [[5, 5, 5],],
+    ],
+    [
+        'an ascending sequence',
+        [[1, 2, 3, 4, 5],],
+        [[1, 2, 3, 4, 5],],
+    ],
+    [
+        'a reverse-ordered sequence',
+        [[9, 8, 7, 6, 5, 4],],
+        [[4, 5, 6, 7, 8, 9],],
+    ],
+    [
+        'odd and even sized sequences',
+        [[3, 1, 2], [4, 2, 1, 3]],
+        [[1, 2, 3], [1, 2, 3, 4]],
+    ],
+    [
+        'a sequence with negatives',
+        [[0, -5, 7, -2, 3],],
+        [[-5, -2, 0, 3, 7],],
+    ],
+    [
+        'two elements',
+        [[2, 1], [1, 2], [1, 1]],
+        [[1, 2], [1, 2], [1, 1]],
+    ],
+    [
+        'repeated negatives',
+        [[-1, 0, -1],],
+        [[-1, -1, 0],],
+    ],
+    [
+        'a single element and an empty sequence',
+        [[1], []],
+        [[1], []],
+    ],
+);
+
+# name, function, mutates the input in place
+my @algorithms = (
+    ['quick-sort', &quick-sort, True],
+    ['merge-sort', &merge-sort, False],
+    ['heap-sort', &heap-sort, True],
+    ['red-black-tree-sort', &red-black-tree-sort, False],
+);
+
+sub assert-sort-case($name, &sort, Bool $in-place, $description, @inputs, @outputs) {
+    for @inputs.kv -> $index, @standard-input {
+        my @standard-output = @outputs[$index].list;
+        my Int @input = @standard-input;
+        my Int @original = @standard-input;
+        my $result = sort(@input);
+        my $label = "$name should handle $description (input $index)";
+        is-deeply($result.list, @standard-output.list,
+            "$label: sorted output");
+        is($result.elems, @original.elems, "$label: preserved length");
+        is-deeply($result.Bag, @original.Bag, "$label: preserved frequencies");
+        if $in-place {
+            ok($result === @input, "$label: same container identity");
+            is-deeply(@input.list, @standard-output.list,
+                "$label: input contains the output");
+        } else {
+            ok($result !=== @input, "$label: different container");
+            is-deeply(@input.list, @original.list, "$label: input unchanged");
+        }
+    }
+}
+
+sub heap-ok(@a, Int $n --> Bool) {
+    for ^$n -> $parent {
+        for 2 * $parent + 1, 2 * $parent + 2 -> $child {
+            return False if $child < $n && @a[$parent] < @a[$child];
+        }
+    }
+    True
+}
+
+sub suffix-ok(@a, Int $n --> Bool) {
+    my @suffix = @a[$n .. *];
+    return False unless @suffix.sort eqv @suffix;
+    return True if $n == 0 || @suffix.elems == 0;
+    @a[^$n].max <= @suffix[0]
+}
+
+my @heap-inputs = [12, 11, 13, 5, 6, 7], [4, 2, 1, 3], [9, 8, 7, 6, 5, 4, 3],
+    [4, 10, 3, 5, 1, 4], [0, -5, 7, -2, 3], [2, 1], [1];
+
+sub assert-heap-case(@standard-input) {
+    my Int @heap = @standard-input;
+    my Int @original = @standard-input;
+    heap-build(@heap);
+    my $label = "heap of " ~ @original.raku;
+    is-deeply(@heap.Bag, @original.Bag, "$label should keep its elements after build");
+    ok(heap-ok(@heap, @heap.elems), "$label should satisfy parent >= children after build");
+    my Bool $always-valid = True;
+    loop (my Int $end = @heap.elems - 1; $end > 0; $end--) {
+        (@heap[0], @heap[$end]) = (@heap[$end], @heap[0]);
+        sift-down(@heap, $end, 0);
+        $always-valid &&= heap-ok(@heap, $end) && suffix-ok(@heap, $end);
+    }
+    ok($always-valid,
+        "$label should keep heap, ordered suffix and prefix <= suffix after every extraction");
+    is-deeply(@heap.list, @original.sort.list, "$label should end fully sorted");
+}
+
+# Reads only the public node accessors; returns the black height or -1 on failure.
+sub check-node($node, $low, $high, @problems, Int $parent-red --> Int) {
+    return 1 unless $node.defined;
+    my $key = $node.key;
+    @problems.push("key $key outside ancestor bounds") if
+        ($low.defined && $key <= $low) || ($high.defined && $key >= $high);
+    @problems.push("non-positive count at $key") unless $node.count > 0;
+    @problems.push("red-red link at $key") if $node.is-red && $parent-red;
+    @problems.push("right-leaning red link at $key") if $node.right.defined && $node.right.is-red;
+    my $left = check-node($node.left, $low, $key, @problems, $node.is-red ?? 1 !! 0);
+    my $right = check-node($node.right, $key, $high, @problems, $node.is-red ?? 1 !! 0);
+    @problems.push("unequal black height at $key") unless $left == $right;
+    $left + ($node.is-red ?? 0 !! 1)
+}
+
+sub total-count($node --> Int) {
+    return 0 unless $node.defined;
+    $node.count + total-count($node.left) + total-count($node.right)
+}
+
+sub tree-problems($tree, Int $inserted --> List) {
+    my @problems;
+    my $root = rb-root($tree);
+    if $root.defined {
+        @problems.push("red root") if $root.is-red;
+        check-node($root, Nil, Nil, @problems, 0);
+    }
+    @problems.push("count sum != insertions") unless total-count($root) == $inserted;
+    @problems.List
+}
+
+# A not-yet-implemented rb-empty yields Nil: fall back to an empty tree so the
+# assertions fail instead of dying on a type check.
+sub fresh-tree() {
+    my $tree = rb-empty();
+    $tree ~~ RBTree:D ?? $tree !! RBTree.new
+}
+
+my @tree-scenarios = (
+    ['[1, 2] (left rotation)', [1, 2]],
+    ['[3, 2, 1] (right rotation and colors)', [3, 2, 1]],
+    ['[3, 1, 2] (combined rotations)', [3, 1, 2]],
+    ['[1..7] (propagation)', [1, 2, 3, 4, 5, 6, 7]],
+    ['[7..1] (reverse propagation)', [7, 6, 5, 4, 3, 2, 1]],
+    ['[2, 2, 1, 3, 2] (counters)', [2, 2, 1, 3, 2]],
+);
+
+plan @algorithms.elems + 4;
+
+for @algorithms -> ($name, &sort, $in-place) {
+    subtest "$name sorting and ownership", {
+        plan @sort-cases.elems + 2;
+        for @sort-cases -> ($description, @inputs, @outputs) {
+            subtest "$name with $description", {
+                plan @inputs.elems * 5;
+                assert-sort-case($name, &sort, $in-place, $description, @inputs, @outputs);
+            };
+        }
+        subtest "$name with an absent input", {
+            plan 4;
+            my $absent = sort(Nil);
+            ok(!$absent.defined && $absent ~~ Nil, "$name should return absent for absent input");
+            for [], [0], [-1] -> @present {
+                my Int @input = @present;
+                ok(sort(@input).defined, "$name should return a present result for " ~ @present.raku);
+            }
+        };
+        subtest "$name with isolated inputs", {
+            plan 2;
+            my Int @first = 3, 1, 2;
+            my Int @second = 3, 1, 2;
+            sort(@first);
+            is-deeply(@second.list, (3, 1, 2),
+                "$name should not touch an unrelated equal input");
+            my Int @empty;
+            my $result = sort(@empty);
+            ok($in-place ?? $result === @empty !! $result !=== @empty,
+                "$name should follow its ownership rule for an empty input");
+        };
+    };
+}
+
+subtest 'heap invariants after build and each extraction', {
+    plan @heap-inputs.elems;
+    for @heap-inputs -> @standard-input {
+        subtest "heap case " ~ @standard-input.raku, {
+            plan 4;
+            assert-heap-case(@standard-input);
+        };
+    }
+};
+
+subtest 'red-black tree invariants after every insertion', {
+    plan @tree-scenarios.elems + 1;
+    for @tree-scenarios -> ($description, @values) {
+        subtest "tree insertion of $description", {
+            plan @values.elems + 1;
+            my $tree = fresh-tree();
+            my Int $inserted = 0;
+            for @values -> Int $value {
+                rb-insert($tree, $value);
+                $inserted++;
+                my @problems = tree-problems($tree, $inserted);
+                ok(@problems.elems == 0,
+                    "tree should keep its invariants after inserting $value"
+                    ~ (@problems ?? ": " ~ @problems.join(', ') !! ''));
+            }
+            is-deeply(rb-to-sequence($tree).list, @values.sort.list,
+                "tree should emit the sorted values in order");
+        };
+    }
+    subtest 'an empty tree', {
+        plan 2;
+        my $tree = fresh-tree();
+        ok(!rb-root($tree).defined, "an empty tree should have an absent root");
+        is-deeply(rb-to-sequence($tree).list, (), "an empty tree should emit an empty sequence");
+    };
+};
+
+subtest 'tree helpers are isolated per tree', {
+    plan 1;
+    my $first = fresh-tree();
+    my $second = fresh-tree();
+    rb-insert($first, 1);
+    ok(!rb-root($second).defined, "inserting into one tree should not alter another");
+};
+
+subtest 'nodes expose read-only structure', {
+    plan 1;
+    my $tree = fresh-tree();
+    rb-insert($tree, 5);
+    my $root = rb-root($tree);
+    ok($root.defined && !$root.is-red && $root.count == 1 && $root.key == 5,
+        "a single insertion should give a black root with count 1");
+};
